@@ -118,7 +118,7 @@ jobs:
           i=1
           for file in `find app/build/outputs/apk/standard/release -name "*.apk" -print`; do
             echo "i = $i, file name is $file"
-            mv "$file" apk/${{ matrix.repoName }}_${{ matrix.userName }}_${{ env.tag }}_${{ env.commitS }}_$i_Release.apk
+            mv "$file" apk/${{ matrix.repoName }}_${{ matrix.userName }}_${{ env.tag }}_${{ env.commitS }}_${i}_Release.apk
             i=$((i + 1))
           done
 
