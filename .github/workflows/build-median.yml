@@ -1,0 +1,122 @@
+name: Build-Median
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - userName: agogo233
+            repoName: Median
+            branchName: main
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Delete workflow runs
+        uses: Mattraks/delete-workflow-runs@v2
+        with:
+          token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          retain_days: 7
+          keep_minimum_runs: 1
+
+      - name: Check New Commit
+        run: |
+          upStream=https://github.com/${{ matrix.userName }}/${{ matrix.repoName }}
+          echo "upStream=$upStream" >> $GITHUB_ENV
+          commit=$(curl -sL $upStream/commits/${{ matrix.branchName }} |grep -o '/${{ matrix.userName }}/${{ matrix.repoName }}/commit/[a-z0-9]\+' |head -1 | cut -d\/ -f5)
+          if [[ -z "${commit}" ]]; then
+            commit=$(curl -s "https://api.github.com/repos/${{ matrix.userName }}/${{ matrix.repoName }}/commits/${{ matrix.branchName }}?per_page=1" | jq -r '.sha' )
+          fi
+          if ! git log --oneline |grep -q "$commit"; then
+            echo "commit=$commit" >> $GITHUB_ENV
+            echo "commitS=${commit:0:7}" >> $GITHUB_ENV
+          fi
+
+      - name: Checkout Source Code
+        if: ${{ env.commit }}
+        run: |
+          git clone ${{ env.upStream }} Build_${{ matrix.repoName }}_${{ matrix.branchName }}
+          cd Build_${{ matrix.repoName }}_${{ matrix.branchName }}
+          git checkout ${{ env.commit }}
+          echo "tag=$(git log --date=format:'%Y%m%d-%H%M' --pretty=format:%cd ${{ env.commitS }} -1)" >> $GITHUB_ENV
+
+      - name: Release Apk Sign
+        if: ${{ env.commit }}
+        working-directory: Build_${{ matrix.repoName }}_${{ matrix.branchName }}
+        run: |
+          cp -f ${{ github.workspace }}/.github/workflows/legado.jks keystore.jks
+          test -f keystore.jks
+          {
+            echo "MEDIAN_KEYSTORE=$PWD/keystore.jks"
+            echo "MEDIAN_STOREPASS=gedoor_legado"
+            echo "MEDIAN_KEY_ALIAS=legado"
+            echo "MEDIAN_KEYPASS=gedoor_legado"
+          } >> $GITHUB_ENV
+
+      - name: Set up JDK 17
+        if: ${{ env.commit }}
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: 17
+
+      - name: Accept Android SDK licenses & ensure components
+        if: ${{ env.commit }}
+        working-directory: Build_${{ matrix.repoName }}_${{ matrix.branchName }}
+        run: |
+          set -euo pipefail
+          if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+              "platform-tools" \
+              "platforms;android-36" \
+              "build-tools;35.0.0" > /dev/null
+          else
+            echo "::warning::Android SDK cmdline-tools not found; relying on preinstalled SDK."
+          fi
+
+      - name: Setup Gradle
+        if: ${{ env.commit }}
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build Release With Gradle
+        if: ${{ env.commit }}
+        working-directory: Build_${{ matrix.repoName }}_${{ matrix.branchName }}
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease -x lintVitalRelease -x lintRelease --build-cache --no-daemon --max-workers=2 --warning-mode all
+
+      - name: Prepare App
+        if: ${{ env.commit }}
+        working-directory: Build_${{ matrix.repoName }}_${{ matrix.branchName }}
+        run: |
+          set -euo pipefail
+          test -d app/build/outputs/apk/release
+          rm -rf apk/
+          mkdir -p apk/
+          i=1
+          for file in `find app/build/outputs/apk/release -name "*.apk" -print`; do
+            echo "i = $i, file name is $file"
+            mv "$file" apk/${{ matrix.repoName }}_${{ matrix.userName }}_${{ env.tag }}_${{ env.commitS }}_${i}_Release.apk
+            i=$((i + 1))
+          done
+
+      - name: Upload App To Artifact
+        uses: actions/upload-artifact@main
+        if: ${{ env.commit }}
+        with:
+          retention-days: 7
+          if-no-files-found: error
+          name: ${{ matrix.userName }}_${{ matrix.repoName }}_${{ matrix.branchName }}_${{ env.tag }}
+          path: |
+            Build_${{ matrix.repoName }}_${{ matrix.branchName }}/apk/*
