@@ -88,12 +88,15 @@ jobs:
       - name: Setup Gradle
         if: ${{ env.commit }}
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
 
       - name: Build Release With Gradle
         if: ${{ env.commit }}
         working-directory: Build_${{ matrix.repoName }}_${{ matrix.branchName }}
         run: |
           chmod +x gradlew
+          gradle --version
           ./gradlew assembleRelease -x lintVitalRelease -x lintRelease --build-cache --no-daemon --max-workers=2 --warning-mode all
 
       - name: Prepare App
