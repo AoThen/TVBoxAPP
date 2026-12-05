@@ -3,18 +3,25 @@ name: Build-Median
 on:
   push:
   workflow_dispatch:
+    inputs:
+      branch:
+        description: "Median 分支名（留空默认 main）"
+        required: false
+        type: string
+        default: main
 
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    env:
+      INPUT_BRANCH: ${{ inputs.branch }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - userName: agogo233
             repoName: Median
-            branchName: main
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -29,30 +36,44 @@ jobs:
           retain_days: 7
           keep_minimum_runs: 1
 
+      - name: Resolve Branch
+        run: |
+          branch="${INPUT_BRANCH:-main}"
+          if [[ ! "$branch" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]]; then
+            echo "::error::非法分支名，请使用字母、数字及 . _ / -"
+            exit 1
+          fi
+          echo "BRANCH_NAME=$branch" >> "$GITHUB_ENV"
+          echo "BRANCH_SAFE=${branch//\//_}" >> "$GITHUB_ENV"
+
       - name: Check New Commit
         run: |
           upStream=https://github.com/${{ matrix.userName }}/${{ matrix.repoName }}
-          echo "upStream=$upStream" >> $GITHUB_ENV
-          commit=$(curl -sL $upStream/commits/${{ matrix.branchName }} |grep -o '/${{ matrix.userName }}/${{ matrix.repoName }}/commit/[a-z0-9]\+' |head -1 | cut -d\/ -f5)
+          echo "upStream=$upStream" >> "$GITHUB_ENV"
+          commit=$(curl -sL "$upStream/commits/$BRANCH_NAME" |grep -o '/${{ matrix.userName }}/${{ matrix.repoName }}/commit/[a-z0-9]\+' |head -1 | cut -d\/ -f5 || true)
           if [[ -z "${commit}" ]]; then
-            commit=$(curl -s "https://api.github.com/repos/${{ matrix.userName }}/${{ matrix.repoName }}/commits/${{ matrix.branchName }}?per_page=1" | jq -r '.sha' )
+            commit=$(curl -s "https://api.github.com/repos/${{ matrix.userName }}/${{ matrix.repoName }}/commits/$BRANCH_NAME?per_page=1" | jq -r '.sha' )
+          fi
+          if [[ ! "${commit}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::无法解析分支 $BRANCH_NAME 的最新提交"
+            exit 1
           fi
           if ! git log --oneline |grep -q "$commit"; then
-            echo "commit=$commit" >> $GITHUB_ENV
-            echo "commitS=${commit:0:7}" >> $GITHUB_ENV
+            echo "commit=$commit" >> "$GITHUB_ENV"
+            echo "commitS=${commit:0:7}" >> "$GITHUB_ENV"
           fi
 
       - name: Checkout Source Code
         if: ${{ env.commit }}
         run: |
-          git clone ${{ env.upStream }} Build_${{ matrix.repoName }}_${{ matrix.branchName }}
-          cd Build_${{ matrix.repoName }}_${{ matrix.branchName }}
+          git clone "${{ env.upStream }}" "Build_${{ matrix.repoName }}_${{ env.BRANCH_SAFE }}"
+          cd "Build_${{ matrix.repoName }}_${{ env.BRANCH_SAFE }}"
           git checkout ${{ env.commit }}
-          echo "tag=$(git log --date=format:'%Y%m%d-%H%M' --pretty=format:%cd ${{ env.commitS }} -1)" >> $GITHUB_ENV
+          echo "tag=$(git log --date=format:'%Y%m%d-%H%M' --pretty=format:%cd ${{ env.commitS }} -1)" >> "$GITHUB_ENV"
 
       - name: Release Apk Sign
         if: ${{ env.commit }}
-        working-directory: Build_${{ matrix.repoName }}_${{ matrix.branchName }}
+        working-directory: Build_${{ matrix.repoName }}_${{ env.BRANCH_SAFE }}
         run: |
           cp -f ${{ github.workspace }}/.github/workflows/legado.jks keystore.jks
           test -f keystore.jks
@@ -61,7 +82,7 @@ jobs:
             echo "MEDIAN_STOREPASS=gedoor_legado"
             echo "MEDIAN_KEY_ALIAS=legado"
             echo "MEDIAN_KEYPASS=gedoor_legado"
-          } >> $GITHUB_ENV
+          } >> "$GITHUB_ENV"
 
       - name: Set up JDK 17
         if: ${{ env.commit }}
@@ -72,7 +93,7 @@ jobs:
 
       - name: Accept Android SDK licenses & ensure components
         if: ${{ env.commit }}
-        working-directory: Build_${{ matrix.repoName }}_${{ matrix.branchName }}
+        working-directory: Build_${{ matrix.repoName }}_${{ env.BRANCH_SAFE }}
         run: |
           set -euo pipefail
           if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
@@ -93,7 +114,7 @@ jobs:
 
       - name: Build Release With Gradle
         if: ${{ env.commit }}
-        working-directory: Build_${{ matrix.repoName }}_${{ matrix.branchName }}
+        working-directory: Build_${{ matrix.repoName }}_${{ env.BRANCH_SAFE }}
         run: |
           chmod +x gradlew
           gradle --version
@@ -101,7 +122,7 @@ jobs:
 
       - name: Prepare App
         if: ${{ env.commit }}
-        working-directory: Build_${{ matrix.repoName }}_${{ matrix.branchName }}
+        working-directory: Build_${{ matrix.repoName }}_${{ env.BRANCH_SAFE }}
         run: |
           set -euo pipefail
           test -d app/build/outputs/apk/release
@@ -120,6 +141,6 @@ jobs:
         with:
           retention-days: 7
           if-no-files-found: error
-          name: ${{ matrix.userName }}_${{ matrix.repoName }}_${{ matrix.branchName }}_${{ env.tag }}
+          name: ${{ matrix.userName }}_${{ matrix.repoName }}_${{ env.BRANCH_SAFE }}_${{ env.tag }}
           path: |
-            Build_${{ matrix.repoName }}_${{ matrix.branchName }}/apk/*
+            Build_${{ matrix.repoName }}_${{ env.BRANCH_SAFE }}/apk/*
