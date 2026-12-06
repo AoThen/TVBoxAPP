@@ -4,18 +4,21 @@ on:
   push:
   workflow_dispatch:
     inputs:
-      branch:
-        description: "Median 分支名（留空默认 main）"
-        required: false
-        type: string
+      build_type:
+        description: "构建类型（main=主分支 Release；tailnet=Tailnet Release）"
+        required: true
         default: main
+        type: choice
+        options:
+          - main
+          - tailnet
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     env:
-      INPUT_BRANCH: ${{ inputs.branch }}
+      INPUT_BUILD_TYPE: ${{ inputs.build_type }}
     strategy:
       fail-fast: false
       matrix:
@@ -36,15 +39,30 @@ jobs:
           retain_days: 7
           keep_minimum_runs: 1
 
-      - name: Resolve Branch
+      - name: Resolve Build
         run: |
-          branch="${INPUT_BRANCH:-main}"
+          buildType="${INPUT_BUILD_TYPE:-main}"
+          case "$buildType" in
+            main)
+              branch=main
+              kind=release
+              ;;
+            tailnet)
+              branch=feat/tailnet-integration
+              kind=tailnet
+              ;;
+            *)
+              echo "::error::未知构建类型，请选择 main 或 tailnet"
+              exit 1
+              ;;
+          esac
           if [[ ! "$branch" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]]; then
             echo "::error::非法分支名，请使用字母、数字及 . _ / -"
             exit 1
           fi
           echo "BRANCH_NAME=$branch" >> "$GITHUB_ENV"
           echo "BRANCH_SAFE=${branch//\//_}" >> "$GITHUB_ENV"
+          echo "BUILD_KIND=$kind" >> "$GITHUB_ENV"
 
       - name: Check New Commit
         run: |
@@ -106,6 +124,31 @@ jobs:
             echo "::warning::Android SDK cmdline-tools not found; relying on preinstalled SDK."
           fi
 
+      - name: Set up Go
+        if: ${{ env.commit && env.BUILD_KIND == 'tailnet' }}
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: Build_${{ matrix.repoName }}_${{ env.BRANCH_SAFE }}/tailnet/tsnet-android/go/go.mod
+          cache: true
+          cache-dependency-path: Build_${{ matrix.repoName }}_${{ env.BRANCH_SAFE }}/tailnet/tsnet-android/go/go.sum
+
+      - name: Install NDK for Tailnet AAR
+        if: ${{ env.commit && env.BUILD_KIND == 'tailnet' }}
+        run: |
+          set -euo pipefail
+          if [ -z "${ANDROID_HOME:-}" ] || [ ! -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            echo "::error::Android SDK cmdline-tools not found; cannot install NDK."
+            exit 1
+          fi
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.0.13004108" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.0.13004108" >> "$GITHUB_ENV"
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Build Tailnet AAR
+        if: ${{ env.commit && env.BUILD_KIND == 'tailnet' }}
+        working-directory: Build_${{ matrix.repoName }}_${{ env.BRANCH_SAFE }}/tailnet/tsnet-android
+        run: make aar-release
+
       - name: Setup Gradle
         if: ${{ env.commit }}
         uses: gradle/actions/setup-gradle@v4
@@ -118,7 +161,13 @@ jobs:
         run: |
           chmod +x gradlew
           gradle --version
-          ./gradlew assembleRelease -x lintVitalRelease -x lintRelease --build-cache --no-daemon --max-workers=2 --warning-mode all
+          if [ "$BUILD_KIND" = "tailnet" ]; then
+            ./gradlew assembleRelease -x lintVitalRelease -x lintRelease --build-cache --no-daemon --max-workers=2 --warning-mode all \
+              -PmedianTailnet=true \
+              -PmedianTailnetAar=tailnet/tsnet-android/out/tsnetbridge-release.aar
+          else
+            ./gradlew assembleRelease -x lintVitalRelease -x lintRelease --build-cache --no-daemon --max-workers=2 --warning-mode all
+          fi
 
       - name: Prepare App
         if: ${{ env.commit }}
